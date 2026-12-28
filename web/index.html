@@ -198,6 +198,19 @@
                 <div id="model-menu" class="menu" popover="auto" tabindex="-1" role="dialog" aria-label="Effort level">
                   <div id="effort-slider"><input id="effort-range" type="range" step="1" aria-label="Effort level"></div>
                   <p id="effort-model" role="status" aria-live="polite"></p>
+                  <div id="direct-model-section">
+                    <button id="direct-model-toggle" class="btn quiet sm" type="button" aria-expanded="false" aria-controls="direct-model-panel">Choose specific model</button>
+                    <div id="direct-model-panel" hidden>
+                      <div id="direct-model-box"></div>
+                      <div id="direct-reasoning-row">
+                        <label for="direct-reasoning">Reasoning</label>
+                        <select id="direct-reasoning" class="text-field" disabled></select>
+                      </div>
+                      <p id="direct-model-status" role="status" aria-live="polite" hidden></p>
+                      <p id="direct-model-error" role="alert" hidden></p>
+                      <button id="direct-model-retry" class="btn sm" type="button" hidden>Retry</button>
+                    </div>
+                  </div>
                   <div id="safety-row">
                     <button id="safety-btn" type="button" role="switch" aria-checked="true" aria-label="Safety review, on">
                       <span class="track"><span class="knob"></span></span>

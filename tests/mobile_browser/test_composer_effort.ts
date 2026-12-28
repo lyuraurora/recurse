@@ -52,6 +52,111 @@ const ladder = {
   reasoning: ["low", "medium", "high", "xhigh", "max"],
 };
 export const tests: BrowserTest[] = [
+  async function test_direct_model_and_reasoning_selection(browser, base) {
+    const { context, page, errors } = await openPage(browser, {
+      viewport: { width: 1280, height: 844 },
+    });
+    try {
+      const live = (await (
+        await page.request.get(`${base}api/settings/effort-levels`)
+      ).json()) as {
+        models: { id: string; label: string }[];
+      };
+      expect(live.models.length).toBeGreaterThan(0);
+      const first = live.models[0]!;
+      let failLists = false;
+      await page.route(`${base}api/settings/model-list`, (route) =>
+        failLists
+          ? route.fulfill({ status: 500, body: "boom" })
+          : fulfillApi(route, "GET /api/settings/model-list", {
+              models: [
+                {
+                  id: first.id,
+                  label: first.label,
+                  route: "Primary",
+                  context_window: 200_000,
+                  reasoning_levels: ["low", "high", "max"],
+                },
+              ],
+              reasoning: ["off", "low", "medium", "high", "xhigh", "max"],
+            }),
+      );
+      await page.route(`${base}api/models`, (route) =>
+        failLists
+          ? route.fulfill({ status: 500, body: "boom" })
+          : route.continue(),
+      );
+      await gotoRoot(page, base);
+      await page.locator("#new-top").click();
+      await page.locator("#model-trigger").click();
+      const panel = page.locator("#direct-model-panel");
+      await browserExpect(panel).toBeHidden();
+      await page.getByRole("button", { name: "Choose specific model" }).click();
+      await browserExpect(panel).toBeVisible();
+      const box = panel.getByRole("combobox", { name: "Model" });
+      await box.click();
+      await panel.getByRole("option", { name: first.label }).first().click();
+      const reasoning = panel.getByLabel("Reasoning", { exact: true });
+      await browserExpect(reasoning).toBeEnabled();
+      await reasoning.selectOption("high");
+      await page.locator("#input").fill("Reply only Model selected.");
+      const createReq = page.waitForRequest(
+        (r) => r.url() === `${base}api/conversations` && r.method() === "POST",
+      );
+      await page.locator("#send").click();
+      const createdBody = (await createReq).postDataJSON();
+      expect(createdBody.model).toBe(first.id);
+      expect(createdBody.effort).toBe("high");
+      expect(createdBody.level).toBeUndefined();
+      await page
+        .locator("#messages .msg.assistant .content", {
+          hasText: "Model selected.",
+        })
+        .waitFor();
+
+      await page.locator("#model-trigger").click();
+      await page.getByRole("button", { name: "Choose specific model" }).click();
+      const switchReq = page.waitForRequest(
+        (r) =>
+          /\/api\/conversations\/[^/]+\/model$/.test(r.url()) &&
+          r.method() === "POST",
+      );
+      await reasoning.selectOption("max");
+      expect((await switchReq).postDataJSON()).toEqual({
+        model: first.id,
+        effort: "max",
+      });
+      await browserExpect(page.locator("#model-trigger")).toHaveClass(
+        /pending/,
+      );
+
+      failLists = true;
+      await page.locator("#new-top").click();
+      await page.locator("#model-trigger").click();
+      await page.getByRole("button", { name: "Choose specific model" }).click();
+      await panel.getByRole("button", { name: "Retry" }).click();
+      await browserExpect(
+        panel.getByRole("button", { name: "Retry" }),
+      ).toBeVisible();
+      await box.click();
+      await box.fill("custom-gw/manual-model");
+      await panel
+        .getByRole("option", { name: "custom-gw/manual-model" })
+        .click();
+      await browserExpect(page.locator("#effort-model")).toContainText(
+        "custom-gw/manual-model",
+      );
+      await page.locator("#effort-range").focus();
+      await page.keyboard.press("ArrowRight");
+      await browserExpect(page.locator("#effort-range")).toHaveAttribute(
+        "aria-valuetext",
+        /^Level /,
+      );
+      expect(errors).toEqual([]);
+    } finally {
+      await closeWithRoutes(context);
+    }
+  },
   async function test_phone_effort_chip_names_the_model_variant(browser, base) {
     const { agent } = await postFixture(base, "seed-durable-context");
     for (const width of [320, 360, 390, 412]) {
@@ -213,6 +318,10 @@ export const tests: BrowserTest[] = [
           await browserExpect(menu).toBeFocused();
           await page.keyboard.press("Tab");
           await browserExpect(range).toBeFocused();
+          await page.keyboard.press("Tab");
+          await browserExpect(
+            menu.getByRole("button", { name: "Choose specific model" }),
+          ).toBeFocused();
           await page.keyboard.press("Tab");
           await browserExpect(
             menu.getByRole("switch", { name: /^Safety review/ }),
@@ -575,6 +684,11 @@ export const tests: BrowserTest[] = [
           await trigger.press("Enter");
           await browserExpect(menu).toBeFocused();
           await page.keyboard.press("Tab");
+          await browserExpect(range).toBeFocused();
+          await page.keyboard.press("Tab");
+          await browserExpect(
+            menu.getByRole("button", { name: "Choose specific model" }),
+          ).toBeFocused();
           await page.keyboard.press("Tab");
           await browserExpect(send).toBeFocused();
           await page.keyboard.press("Escape");

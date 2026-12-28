@@ -31,6 +31,8 @@ export interface ModelBox {
   /** The chosen model id: the stored one until the user picks another. */
   value(): string;
   setValue(id: string): void;
+  setIndex(index: readonly IndexedModel[]): void;
+  setDisabled(disabled: boolean): void;
 }
 
 export function createModelBox(options: {
@@ -39,9 +41,12 @@ export function createModelBox(options: {
   value: string;
   /** The text shown for the chosen id (its name, or the id when unlisted). */
   nameOf(id: string): string;
+  /** Optional manual fallback option when the typed query is a valid custom id. */
+  allowCustom?(query: string): FinderModel | null;
   onPick(model: FinderModel): void;
 }): ModelBox {
   const n = ++boxes;
+  let index = options.index;
   let value = options.value;
   let open = false;
   let matches: FinderModel[] = [];
@@ -105,12 +110,20 @@ export function createModelBox(options: {
   };
 
   const render = (query: string) => {
-    const groups = searchModelsByRoute(
-      options.index,
-      query,
-      MODEL_FINDER_LIMIT,
-      value,
-    );
+    const groups = searchModelsByRoute(index, query, MODEL_FINDER_LIMIT, value);
+    const custom = options.allowCustom?.(query.trim()) ?? null;
+    if (
+      custom &&
+      !groups.some((group) =>
+        group.models.some((model) => model.id === custom.id),
+      )
+    ) {
+      groups.push({
+        route: custom.route || "Manual",
+        models: [custom],
+        total: 1,
+      });
+    }
     matches = groups.flatMap((group) => group.models);
     list.textContent = "";
     let hidden = 0;
@@ -254,6 +267,15 @@ export function createModelBox(options: {
     setValue: (id) => {
       value = id;
       close();
+    },
+    setIndex: (next) => {
+      index = next;
+      if (open) openList(input.value);
+      else showValue();
+    },
+    setDisabled: (disabled) => {
+      input.disabled = disabled;
+      if (disabled && open) close();
     },
   };
 }

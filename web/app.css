@@ -1190,23 +1190,23 @@ body:has(#update-status.on) #settings-btn .settings-icon::after { content: ""; p
   .effort-reasoning { padding: 0 var(--space-5) var(--space-2); } }
 /* The model box lists results inline below its field (never floating, so a
    phone keyboard cannot cover the list), one group per route. */
-.settings-section .model-box { min-width: 0; display: flex; flex-direction: column; gap: var(--space-2); }
-.settings-section .model-box-input { width: 100%; box-sizing: border-box; }
-.settings-section .model-box-label { color: var(--muted); font-size: 0.78125rem; }
-.settings-section .model-box-list { max-height: 400px; overflow-y: auto; border: 1px solid var(--border);
+:is(.settings-section, #model-menu) .model-box { min-width: 0; display: flex; flex-direction: column; gap: var(--space-2); }
+:is(.settings-section, #model-menu) .model-box-input { width: 100%; box-sizing: border-box; }
+:is(.settings-section, #model-menu) .model-box-label { color: var(--muted); font-size: 0.78125rem; }
+:is(.settings-section, #model-menu) .model-box-list { max-height: 400px; overflow-y: auto; border: 1px solid var(--border);
   border-radius: 8px; background: var(--panel-2); scroll-padding-top: 2.5rem; }
-.settings-section .model-box-list[hidden] { display: none; }
-.settings-section .model-box-group-head { position: sticky; top: 0; display: flex; justify-content: space-between;
+:is(.settings-section, #model-menu) .model-box-list[hidden] { display: none; }
+:is(.settings-section, #model-menu) .model-box-group-head { position: sticky; top: 0; display: flex; justify-content: space-between;
   gap: var(--space-3); padding: var(--space-3) var(--space-4) var(--space-1); background: var(--panel-2);
   color: var(--text); font-size: 0.78125rem; font-weight: 600; }
-.settings-section .model-box-count { color: var(--muted); font-weight: 400; }
-.settings-section .model-box-option { display: flex; align-items: center; gap: var(--space-3);
+:is(.settings-section, #model-menu) .model-box-count { color: var(--muted); font-weight: 400; }
+:is(.settings-section, #model-menu) .model-box-option { display: flex; align-items: center; gap: var(--space-3);
   padding: var(--space-3) var(--space-4); cursor: pointer; }
-.settings-section .model-box-option.active { background: color-mix(in srgb, var(--accent) 14%, transparent); }
-.settings-section .model-box-name { flex: 1; min-width: 0; color: var(--text); font-size: 0.84375rem;
+:is(.settings-section, #model-menu) .model-box-option.active { background: color-mix(in srgb, var(--accent) 14%, transparent); }
+:is(.settings-section, #model-menu) .model-box-name { flex: 1; min-width: 0; color: var(--text); font-size: 0.84375rem;
   overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
-.settings-section .model-box-current { flex: none; color: var(--accent); }
-.settings-section .model-box-note { padding: var(--space-3) var(--space-4); color: var(--muted); font-size: 0.78125rem; }
+:is(.settings-section, #model-menu) .model-box-current { flex: none; color: var(--accent); }
+:is(.settings-section, #model-menu) .model-box-note { padding: var(--space-3) var(--space-4); color: var(--muted); font-size: 0.78125rem; }
 
 /* Remotes keep 44px controls at every width. */
 .remotes-settings :is(button:is(.primary, .ghost, .secondary), input) { min-height: 44px; min-width: 44px; }
@@ -1321,8 +1321,8 @@ body:has(#update-status.on) #settings-btn .settings-icon::after { content: ""; p
   .settings-section .item.field { flex-direction: column; align-items: stretch; gap: var(--space-2); }
   .settings-section .item.field > input { flex: none; }
   .settings-section .actions > button { min-width: 88px; }
-  .settings-section .model-box-list { max-height: 300px; }
-  .settings-section .model-box-option { min-height: 44px; box-sizing: border-box; }
+  :is(.settings-section, #model-menu) .model-box-list { max-height: 300px; }
+  :is(.settings-section, #model-menu) .model-box-option { min-height: 44px; box-sizing: border-box; }
   .effort-reasoning input[type="range"] { height: 44px; }
   .settings-section .context-window-controls input[type="number"] { width: 104px; }
   .remote-entry > .row { flex-wrap: wrap; }

@@ -35,6 +35,14 @@ import {
 } from "./row-thread-state/index.js";
 import type { Conversation, PendingModel } from "./types.js";
 import { can } from "./access.js";
+import {
+  clampReasoning,
+  createModelBox,
+  indexModels,
+  reasoningChoices,
+  THINKING_ORDER,
+  type FinderModel,
+} from "./models/index.js";
 
 interface LadderEntry {
   model: string;
@@ -67,6 +75,22 @@ const triggerName = $<HTMLElement>("#model-trigger .model-name")!;
 const triggerReasoning = el("span", "effort-reasoning-text");
 triggerName.after(triggerReasoning);
 const menu = $("#model-menu")!;
+const directSection = $("#direct-model-section")!;
+const directToggle = $<HTMLButtonElement>("#direct-model-toggle")!;
+const directPanel = $("#direct-model-panel")!;
+const directBoxHost = $("#direct-model-box")!;
+const directReasoningSelect = $<HTMLSelectElement>("#direct-reasoning")!;
+const directStatus = $("#direct-model-status")!;
+const directError = $("#direct-model-error")!;
+const directRetry = $<HTMLButtonElement>("#direct-model-retry")!;
+const MANUAL_MODEL_ID = /^[A-Za-z0-9][A-Za-z0-9._-]*\/[A-Za-z0-9._:/-]+$/;
+let directModels: FinderModel[] | null = null;
+let directReasoning: string[] = [...THINKING_ORDER];
+let directLoading = false;
+let directFallback = false;
+let directGeneration = 0;
+let directPanelOpen = false;
+let directIndexKey = "";
 const sliderBox = $("#effort-slider")!;
 const stops = el("div", "effort-stops");
 stops.setAttribute("aria-hidden", "true");
@@ -197,7 +221,10 @@ function reachabilityFor(level: number): LadderReachability | null {
 let listed: Map<string, LadderModel> | null = null;
 let listRequested = false;
 function knownModel(id: string): LadderModel | null {
-  const model = ladder?.models.find((m) => m.id === id) ?? listed?.get(id);
+  const model =
+    directModels?.find((m) => m.id === id) ??
+    ladder?.models.find((m) => m.id === id) ??
+    listed?.get(id);
   if (!model && id && ladder && !listRequested) {
     listRequested = true;
     void call("GET /api/settings/model-list")
@@ -282,6 +309,7 @@ function pendingForLevel(level: number): PendingModel {
 // choice for existing conversations until the next composer message.
 function committedLevel(): number | null {
   if (mode === "draft") {
+    if (state.draft?.model) return null;
     const stored = state.draft?.level;
     if (stored == null && !ladder) return defaultLevel();
     return levelOf(stored, defaultLevel());
@@ -309,7 +337,7 @@ function paintTrigger(): void {
   const entry = entryFor(level ?? defaultLevel());
   const model =
     mode === "draft" || !conv
-      ? entry?.model
+      ? state.draft?.model || entry?.model
       : pending
         ? pending.model || (level && entry?.model)
         : conv.model;
@@ -317,7 +345,9 @@ function paintTrigger(): void {
   const name = label || (!model && level === null ? "Unknown model" : "Effort");
   const effort =
     mode === "draft"
-      ? entry?.reasoning
+      ? state.draft?.model
+        ? state.draft.effort
+        : entry?.reasoning
       : pending
         ? pending.effort
         : conv?.effort;
@@ -338,8 +368,12 @@ function paintTrigger(): void {
 
 function syncPreview(at: number, legacyUnpicked: boolean): void {
   const recorded =
-    mode === "conv" && conv && previewLevel === null
-      ? (pendingChoice(conv) ?? conv)
+    previewLevel === null
+      ? mode === "conv" && conv
+        ? (pendingChoice(conv) ?? conv)
+        : mode === "draft" && state.draft?.model
+          ? state.draft
+          : null
       : null;
   const entry = legacyUnpicked ? null : entryFor(at);
   const model = recorded?.model || entry?.model;
@@ -470,6 +504,7 @@ function render(): void {
     if (stored != null && ladder) draft.level = level;
     paintTrigger();
     paintSlider(false);
+    paintDirectControls();
     showContextTokens(null);
     return;
   }
@@ -479,9 +514,278 @@ function render(): void {
     const busy = saving.has(conv.id);
     paintTrigger();
     paintSlider(busy);
+    paintDirectControls();
     showContextTokens(conv);
   }
 }
+
+function effectiveDirectModels(): FinderModel[] {
+  if (directModels?.length) return directModels;
+  return (ladder?.models ?? []).map((item) => ({
+    id: item.id,
+    label: item.label || item.id,
+    route: "Effort presets",
+    context_window: item.context_window ?? null,
+    reasoning_levels: null,
+  }));
+}
+
+function selectedDirectModel(): string {
+  if (mode === "draft")
+    return (
+      state.draft?.model ??
+      entryFor(committedLevel() ?? defaultLevel())?.model ??
+      ""
+    );
+  return conv ? (pendingChoice(conv)?.model ?? conv.model ?? "") : "";
+}
+
+function selectedDirectEffort(): string {
+  if (mode === "draft") {
+    if (state.draft?.model) return state.draft.effort || "";
+    return entryFor(committedLevel() ?? defaultLevel())?.reasoning ?? "";
+  }
+  const active = conv ? (pendingChoice(conv) ?? conv) : null;
+  return active?.effort ?? "";
+}
+
+function directModelName(id: string): string {
+  if (!id) return directLoading ? "Loading models…" : "Choose a model";
+  return (
+    effectiveDirectModels().find((item) => item.id === id)?.label ??
+    modelLabel(id) ??
+    id
+  );
+}
+
+const directModelBox = createModelBox({
+  label: "Model",
+  index: [],
+  value: "",
+  nameOf: directModelName,
+  allowCustom: (query) =>
+    MANUAL_MODEL_ID.test(query)
+      ? {
+          id: query,
+          label: query,
+          route: "Manual",
+          context_window: null,
+          reasoning_levels: null,
+        }
+      : null,
+  onPick: (picked) => {
+    const choices = reasoningChoices(picked.reasoning_levels, directReasoning);
+    const current =
+      selectedDirectEffort() || entryFor(defaultLevel())?.reasoning || "high";
+    const effort = clampReasoning(choices, current);
+    void applyDirectChoice(picked.id, effort);
+  },
+});
+directBoxHost.replaceChildren(directModelBox.element);
+
+async function applyDirectChoice(
+  model: string,
+  effort: string | undefined,
+): Promise<void> {
+  if (!can("operate") || !model) return;
+  directError.hidden = true;
+  if (mode === "draft") {
+    if (state.draft && !state.draft.creator) {
+      state.draft.model = model;
+      state.draft.effort = effort;
+      state.draft.level = null;
+    }
+    render();
+    return;
+  }
+  if (!conv || saving.has(conv.id)) return;
+  const target = conv;
+  saving.set(target.id, { model, effort });
+  render();
+  try {
+    const response = await backendFor(target.id).call(
+      "POST /api/conversations/{cid}/model",
+      {
+        params: { cid: parseConversationId(target.id).cid },
+        body: effort ? { model, effort } : { model },
+      },
+    );
+    if (!response.ok) throw new Error("model switch failed");
+    const data = (await response.json()) as {
+      model?: string;
+      effort?: string;
+      level?: number | null;
+      pending_model?: PendingModel;
+    };
+    const accepted = data.pending_model || {
+      model: data.model || model,
+      effort: data.effort ?? effort,
+      level: data.level ?? null,
+    };
+    target.pending_model = accepted;
+    if (conv?.id === target.id) conv.pending_model = accepted;
+    if (state.currentConv?.id === target.id)
+      state.currentConv.pending_model = accepted;
+  } catch {
+    if (mode === "conv" && conv?.id === target.id) {
+      directError.textContent = "Couldn't switch model. Try again.";
+      directError.hidden = false;
+    }
+  } finally {
+    saving.delete(target.id);
+    if (mode === "conv" && conv?.id === target.id) render();
+  }
+}
+
+// Prefer the Settings model catalog (routes + per-model reasoning), degrade to
+// /api/models for older backends, and finally keep ladder/manual entry usable.
+async function fetchDirectModels(): Promise<void> {
+  if (!can("operate") || directLoading) return;
+  const generation = ++directGeneration;
+  const label = ladderLabel;
+  directLoading = true;
+  directError.hidden = true;
+  directRetry.hidden = true;
+  paintDirectControls();
+  const backend = backendFor(conversationId(label, "models"));
+  try {
+    let loaded: FinderModel[] | null = null;
+    let reasoning: string[] = [...THINKING_ORDER];
+    try {
+      const response = await backend.call("GET /api/settings/model-list");
+      if (response.ok) {
+        const data = await response.json();
+        if (Array.isArray(data.models) && data.models.length) {
+          loaded = data.models;
+          if (Array.isArray(data.reasoning) && data.reasoning.length)
+            reasoning = data.reasoning;
+        }
+      }
+    } catch {}
+    if (!loaded) {
+      const response = await backend.call("GET /api/models");
+      if (response.ok) {
+        const data = await response.json();
+        if (Array.isArray(data.models) && data.models.length) {
+          loaded = data.models.map((raw) => {
+            const item = raw as {
+              id: string;
+              label?: string;
+              provider?: string;
+              context_window?: number | null;
+            };
+            const slash = item.id.indexOf("/");
+            return {
+              id: item.id,
+              label: item.label || item.id,
+              route:
+                item.provider ||
+                (slash > 0 ? item.id.slice(0, slash) : "Models"),
+              context_window: item.context_window ?? null,
+              reasoning_levels: null,
+            };
+          });
+        }
+      }
+    }
+    if (generation !== directGeneration || label !== ladderLabel) return;
+    if (loaded?.length) {
+      directModels = loaded;
+      directReasoning = reasoning;
+      directFallback = false;
+    } else {
+      directModels = null;
+      directFallback = true;
+    }
+  } catch {
+    if (generation !== directGeneration || label !== ladderLabel) return;
+    directModels = null;
+    directFallback = true;
+  } finally {
+    if (generation === directGeneration) {
+      directLoading = false;
+      render();
+      if (pickerOpen()) positionMenu();
+    }
+  }
+}
+
+function setDirectPanelOpen(open: boolean): void {
+  directPanelOpen = open;
+  directToggle.setAttribute("aria-expanded", String(open));
+  directPanel.hidden = !open;
+  if (open && !directLoading) void fetchDirectModels();
+  if (pickerOpen()) positionMenu();
+}
+
+function paintDirectControls(): void {
+  directSection.hidden = !can("operate");
+  directToggle.setAttribute("aria-expanded", String(directPanelOpen));
+  directPanel.hidden = !directPanelOpen;
+  const models = effectiveDirectModels();
+  const nextKey = models.map((m) => `${m.id}:${m.label}:${m.route}`).join("|");
+  if (nextKey !== directIndexKey) {
+    directIndexKey = nextKey;
+    directModelBox.setIndex(indexModels(models));
+  }
+  const selected = selectedDirectModel();
+  const busy = !!(conv && saving.has(conv.id));
+  directModelBox.setDisabled(busy);
+  if (
+    document.activeElement !== directModelBox.input &&
+    directModelBox.value() !== selected
+  )
+    directModelBox.setValue(selected);
+
+  const selectedEntry = models.find((item) => item.id === selected);
+  const choices = reasoningChoices(
+    selectedEntry?.reasoning_levels,
+    directReasoning,
+  );
+  const currentEffort = selectedDirectEffort();
+  const clamped = currentEffort
+    ? clampReasoning(choices, currentEffort)
+    : (choices[0] ?? "high");
+  const options = choices.map((level) => {
+    const option = document.createElement("option");
+    option.value = level;
+    option.textContent = reasoningText(level) || level;
+    return option;
+  });
+  directReasoningSelect.replaceChildren(...options);
+  directReasoningSelect.value = choices.includes(clamped)
+    ? clamped
+    : (choices[0] ?? "");
+  directReasoningSelect.disabled = busy || !selected;
+
+  if (directLoading && !models.length) {
+    directStatus.textContent = "Loading models…";
+    directStatus.hidden = false;
+    directRetry.hidden = true;
+  } else if (directFallback) {
+    directStatus.textContent = models.length
+      ? "Couldn't refresh full model list; showing presets or enter provider/model."
+      : "Couldn't load models; enter provider/model or retry.";
+    directStatus.hidden = false;
+    directRetry.hidden = false;
+  } else {
+    directStatus.textContent = "";
+    directStatus.hidden = true;
+    directRetry.hidden = true;
+  }
+}
+
+directToggle.addEventListener("click", () => {
+  setDirectPanelOpen(!directPanelOpen);
+  if (directPanelOpen) directModelBox.input.focus({ preventScroll: true });
+});
+directRetry.addEventListener("click", () => void fetchDirectModels());
+directReasoningSelect.addEventListener("change", () => {
+  const model = selectedDirectModel();
+  const effort = directReasoningSelect.value;
+  if (!model || !effort) return;
+  void applyDirectChoice(model, effort);
+});
 
 // Fetch the instance ladder (levels, default, reachability). Retries in the
 // background on failure; the control falls back to the default level meanwhile.
@@ -514,6 +818,7 @@ function useLadderOf(label: string): void {
   if (label === ladderLabel) return;
   ladderLabel = label;
   ladder = null;
+  resetDirectCatalog();
   loadFailed = false;
 }
 
@@ -527,7 +832,7 @@ export function showDraftModel(initial?: number | null): void {
   mode = "draft";
   conv = null;
   useLadderOf(draft.backendLabel ?? "");
-  if (isEffortLevel(initial)) draft.level = initial;
+  if (!draft.model && isEffortLevel(initial)) draft.level = initial;
   render();
   void fetchLadder();
 }
@@ -593,11 +898,27 @@ for (const invoker of [trigger, $<HTMLButtonElement>("#safety-warning")]) {
   });
 }
 
+function positionMenu(): void {
+  const rect = trigger.getBoundingClientRect();
+  const composerTop = $("#composer")!.getBoundingClientRect().top;
+  const height = menu.scrollHeight || 200;
+  const width = menu.offsetWidth || Math.min(340, innerWidth - 24);
+  const top = composerTop >= height + 24 ? composerTop : rect.top;
+  menu.style.maxHeight = `${Math.max(0, top - 20)}px`;
+  menu.style.left = `${Math.max(12, Math.min(rect.left + rect.width / 2 - width / 2, innerWidth - width - 12))}px`;
+  menu.style.bottom = `${innerHeight - top + 8}px`;
+}
+
 menu.addEventListener("beforetoggle", (event) => {
   previewLevel = null;
   touchStart = null;
   if (event instanceof ToggleEvent && event.newState === "open") {
+    directError.hidden = true;
+    const hasExplicitDraft = mode === "draft" && !!state.draft?.model;
+    setDirectPanelOpen(hasExplicitDraft);
     paintSlider(!!conv && saving.has(conv.id));
+    paintDirectControls();
+    positionMenu();
     // Direct edits to the ladder file do not dispatch a change event.
     void fetchLadder();
   }
@@ -612,12 +933,7 @@ menu.addEventListener("toggle", () => {
     if (mode === "draft" || conv) render();
     return;
   }
-  const rect = trigger.getBoundingClientRect();
-  const composerTop = $("#composer")!.getBoundingClientRect().top;
-  const top = composerTop >= menu.scrollHeight + 24 ? composerTop : rect.top;
-  menu.style.maxHeight = `${Math.max(0, top - 20)}px`;
-  menu.style.left = `${Math.max(12, Math.min(rect.left + rect.width / 2 - menu.offsetWidth / 2, innerWidth - menu.offsetWidth - 12))}px`;
-  menu.style.bottom = `${innerHeight - top + 8}px`;
+  positionMenu();
   if (!keepComposerFocus) menu.focus({ preventScroll: true });
 });
 
@@ -635,6 +951,11 @@ menu.addEventListener("keydown", (event) => {
     event.metaKey ||
     event.altKey ||
     event.shiftKey
+  )
+    return;
+  if (
+    event.target instanceof Element &&
+    event.target.closest("#direct-model-section")
   )
     return;
   const step = effortStepForKey(
@@ -701,7 +1022,11 @@ range.addEventListener("change", async () => {
   }
   previewLevel = null;
   if (mode === "draft") {
-    if (state.draft && !state.draft.creator) state.draft.level = level;
+    if (state.draft && !state.draft.creator) {
+      state.draft.model = null;
+      state.draft.effort = undefined;
+      state.draft.level = level;
+    }
     render();
     return;
   }
@@ -746,16 +1071,29 @@ range.addEventListener("change", async () => {
   }
 });
 
+function resetDirectCatalog(): void {
+  directGeneration++;
+  directLoading = false;
+  directFallback = false;
+  directModels = null;
+  directReasoning = [...THINKING_ORDER];
+  directIndexKey = "";
+  directError.hidden = true;
+  directRetry.hidden = true;
+}
+
 window.addEventListener("online", () => fetchLadder());
 window.addEventListener("recurse-auth-changed", () => {
   ladder = null;
   loadFailed = false;
+  resetDirectCatalog();
   render();
   void fetchLadder();
 });
 window.addEventListener("recurse-ladder-changed", () => {
   ladder = null;
   loadFailed = false;
+  resetDirectCatalog();
   render();
   void fetchLadder();
 });

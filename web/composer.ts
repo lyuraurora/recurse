@@ -960,7 +960,12 @@ async function runJobAttempt(job: SendJob): Promise<void> {
       renderSendStatus();
     }
     if (job.draft && !job.convId) {
-      if (job.level == null && job.parent === null && job.tags?.length) {
+      if (
+        !job.model &&
+        job.level == null &&
+        job.parent === null &&
+        job.tags?.length
+      ) {
         const settings = await newAgentSettings();
         job.level = job.tags
           .map((tag) => settings?.defaults?.[tag]?.effort)

@@ -685,7 +685,7 @@ export interface ApiRoutes {
     reply: { ok: boolean };
   };
   "POST /api/conversations/{cid}/model": {
-    body: { level: number };
+    body: { level: number } | { model: string; effort?: string };
     reply: {
       id: string;
       model: unknown;
