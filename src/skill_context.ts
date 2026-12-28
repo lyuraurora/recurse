@@ -13,6 +13,27 @@ import { pyStrip } from "./utils/python-whitespace";
 
 const SKILL_CONTEXT_VERSION = 4;
 const WORKDIR_CONTEXT_TTL_SECONDS = 5;
+const MARKER_TIMEOUT_MS = 2_000;
+
+function withMarkerTimeout<T>(
+  work: Promise<T>,
+  timeoutMs: number,
+  fallback: () => T,
+): Promise<T> {
+  let timer: ReturnType<typeof setTimeout> | undefined;
+  const timeout = new Promise<T>((resolve) => {
+    timer = setTimeout(() => resolve(fallback()), timeoutMs);
+    timer.unref?.();
+  });
+  return Promise.race([
+    work.finally(() => {
+      if (timer !== undefined) clearTimeout(timer);
+    }),
+    timeout,
+  ]).finally(() => {
+    void work.catch(() => undefined);
+  });
+}
 
 type MarkerValue = null | boolean | number | string | bigint | MarkerValue[];
 type StatId = readonly [mtimeNs: bigint, size: bigint] | null;
@@ -86,19 +107,22 @@ async function pathMarker(
   path: string,
   changes = true,
   home?: string,
+  timeoutMs = MARKER_TIMEOUT_MS,
 ): Promise<MarkerValue[]> {
   const expanded = expandUser(path, home);
   const marker: MarkerValue[] = [expanded];
-  let info: BigIntStats;
-  try {
-    info = await stat(expanded, { bigint: true });
-  } catch {
-    marker.push(null);
-    return marker;
-  }
-  marker.push(info.dev, info.ino);
-  if (changes) marker.push(info.size, info.mtimeNs);
-  return marker;
+  const probe = async (): Promise<MarkerValue[]> => {
+    let info: BigIntStats;
+    try {
+      info = await stat(expanded, { bigint: true });
+    } catch {
+      return [expanded, null];
+    }
+    const next: MarkerValue[] = [expanded, info.dev, info.ino];
+    if (changes) next.push(info.size, info.mtimeNs);
+    return next;
+  };
+  return withMarkerTimeout(probe(), timeoutMs, () => [...marker, "timeout"]);
 }
 
 async function pathIsFile(path: string): Promise<boolean> {
@@ -117,39 +141,52 @@ async function readText(path: string): Promise<string> {
 }
 
 /** Identify a worktree and its current HEAD without spawning git. */
-export async function gitHeadMarker(workdir: string): Promise<MarkerValue[]> {
+export async function gitHeadMarker(
+  workdir: string,
+  timeoutMs = MARKER_TIMEOUT_MS,
+): Promise<MarkerValue[]> {
   const dotgit = join(workdir, ".git");
-  let gitdir = dotgit;
-  try {
-    if (await pathIsFile(dotgit)) {
-      const value = pyStrip((await readText(dotgit)).slice(0, 4096));
-      if (value.startsWith("gitdir:")) {
-        const candidate = pyStrip(value.slice("gitdir:".length));
-        gitdir = candidate.startsWith("/")
-          ? candidate
-          : join(dirname(dotgit), candidate);
+  const probe = async (): Promise<MarkerValue[]> => {
+    let gitdir = dotgit;
+    try {
+      if (await pathIsFile(dotgit)) {
+        const value = pyStrip((await readText(dotgit)).slice(0, 4096));
+        if (value.startsWith("gitdir:")) {
+          const candidate = pyStrip(value.slice("gitdir:".length));
+          gitdir = candidate.startsWith("/")
+            ? candidate
+            : join(dirname(dotgit), candidate);
+        }
       }
-    }
-    const value = pyStrip(
-      (await readText(join(gitdir, "HEAD"))).slice(0, 4096),
-    );
-    const marker: MarkerValue[] = [...(await pathMarker(gitdir)), value];
-    if (value.startsWith("ref:")) {
-      const ref = pyStrip(value.slice("ref:".length));
-      let common = gitdir;
-      const commondir = join(gitdir, "commondir");
-      if (await pathIsFile(commondir)) {
-        const commonValue = pyStrip((await readText(commondir)).slice(0, 4096));
-        common = commonValue.startsWith("/")
-          ? commonValue
-          : join(gitdir, commonValue);
+      const value = pyStrip(
+        (await readText(join(gitdir, "HEAD"))).slice(0, 4096),
+      );
+      const marker: MarkerValue[] = [
+        ...(await pathMarker(gitdir, true, undefined, timeoutMs)),
+        value,
+      ];
+      if (value.startsWith("ref:")) {
+        const ref = pyStrip(value.slice("ref:".length));
+        let common = gitdir;
+        const commondir = join(gitdir, "commondir");
+        if (await pathIsFile(commondir)) {
+          const commonValue = pyStrip(
+            (await readText(commondir)).slice(0, 4096),
+          );
+          common = commonValue.startsWith("/")
+            ? commonValue
+            : join(gitdir, commonValue);
+        }
+        marker.push(
+          ...(await pathMarker(join(common, ref), true, undefined, timeoutMs)),
+        );
       }
-      marker.push(...(await pathMarker(join(common, ref))));
+      return marker;
+    } catch {
+      return pathMarker(dotgit, true, undefined, timeoutMs);
     }
-    return marker;
-  } catch {
-    return pathMarker(dotgit);
-  }
+  };
+  return withMarkerTimeout(probe(), timeoutMs, () => [dotgit, "timeout"]);
 }
 
 function isIoError(error: unknown): boolean {

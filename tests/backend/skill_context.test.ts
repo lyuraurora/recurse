@@ -64,6 +64,23 @@ test("gitHeadMarker follows linked worktrees and keeps refs in the identity", as
   expect(first.some((value, index) => value !== second[index])).toBe(true);
 });
 
+test("gitHeadMarker falls back on a stalled HEAD read instead of blocking tree rebuilds", async () => {
+  const root = await tempRoot();
+  const workdir = join(root, "worktree");
+  const gitdir = join(root, "gitdir");
+  await mkdir(workdir, { recursive: true });
+  await mkdir(gitdir, { recursive: true });
+  const head = join(gitdir, "HEAD");
+  const mkfifo = Bun.spawn(["mkfifo", head]);
+  expect(await mkfifo.exited).toBe(0);
+  await writeFile(join(workdir, ".git"), `gitdir: ${gitdir}\n`, "utf8");
+  const marker = await gitHeadMarker(workdir, 100);
+  await writeFile(head, "ref: refs/heads/main\n", "utf8").catch(
+    () => undefined,
+  );
+  expect(marker).toEqual([join(workdir, ".git"), "timeout"]);
+});
+
 test("snapshot reuse, invalidation, and stale publication follow generation", async () => {
   const root = await tempRoot();
   const agentDir = join(root, "agent");
