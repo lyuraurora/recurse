@@ -469,9 +469,11 @@ async function openStorage(
   target.harness = await rt.Harness.open(
     storage,
     {
-      models: rt.withRequestedEffort(
-        rt.withCurrentToolNamesReplayed(
-          rt.captureRequests(target.requestModels, tools.captures),
+      models: rt.withNonStreamingComplete(
+        rt.withRequestedEffort(
+          rt.withCurrentToolNamesReplayed(
+            rt.captureRequests(target.requestModels, tools.captures),
+          ),
         ),
       ),
       registry,

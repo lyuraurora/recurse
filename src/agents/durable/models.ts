@@ -60,6 +60,11 @@ import {
   type PiModelConfigSnapshot,
 } from "../../pi_model_config";
 import type { ProviderSpec } from "../../models";
+import { setProviderCompactionStreamMode } from "./non_streaming_responses.ts";
+export {
+  createSummaryTransport,
+  withNonStreamingComplete,
+} from "./non_streaming_responses.ts";
 
 /** No environment variables and no ambient credential files. */
 export const STORED_CREDENTIALS_ONLY: AuthContext = {
@@ -963,6 +968,10 @@ export function customProviderSync(
         | undefined;
       const base = customProvider(id, spec, envValue);
       const provider = withProviderErrors(add ? add(base) : base);
+      setProviderCompactionStreamMode(
+        provider,
+        spec.compaction_stream ?? "auto",
+      );
       models.setProvider(provider);
       installed.set(id, provider);
     }

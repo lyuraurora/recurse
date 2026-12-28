@@ -26,6 +26,7 @@ interface ContextOptions {
   ): { conversation: Conversation; harness: Harness } | null;
   report(event: string, error: unknown): void;
   idleCompactionCacheMiss?(id: Conversation["id"]): void;
+  summaryTransport?: DurableCompactionHost["summaryTransport"];
   providerCompaction?: DurableCompactionHost["providerCompaction"];
   transcript?: DurableCompactionHost["transcript"];
 }
@@ -148,6 +149,9 @@ export function createContext(options: ContextOptions) {
         },
         report: options.report,
         transcript: options.transcript,
+        ...(options.summaryTransport
+          ? { summaryTransport: options.summaryTransport }
+          : {}),
         ...(options.providerCompaction
           ? { providerCompaction: options.providerCompaction }
           : {}),

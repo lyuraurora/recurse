@@ -38,6 +38,8 @@ export {
   providerToken,
   withRequestedEffort,
   withCurrentToolNamesReplayed,
+  createSummaryTransport,
+  withNonStreamingComplete,
 } from "../models.ts";
 export { SqliteWorker, openWorkerSqliteStorage } from "../sqlite_worker.ts";
 export { createPromptExtension } from "../prompt_sections.ts";

@@ -343,6 +343,185 @@ test("manual: nothing to compact says so; two requests at once start one compact
   }
 });
 
+test("custom Responses providers honor compaction_stream false and auto SSE fallback while keeping normal turns streaming", async () => {
+  const seen: {
+    provider: string;
+    stream: unknown;
+    path: string;
+    auth: boolean;
+    summary: boolean;
+  }[] = [];
+  let turns = 0;
+  let summaries = 0;
+  let rejectFirst = true;
+  let invalid = false;
+  let autoBadSse = true;
+  const server = Bun.serve({
+    port: 0,
+    hostname: "127.0.0.1",
+    async fetch(request) {
+      const body = (await request.json()) as Rec;
+      const pathname = new URL(request.url).pathname;
+      const provider = pathname.startsWith("/auto/") ? "auto-gw" : "json-gw";
+      const summary = !Array.isArray(body.tools) || !body.tools.length;
+      seen.push({
+        provider,
+        stream: body.stream,
+        path: pathname,
+        auth: request.headers.get("authorization") === "Bearer offline-fixture",
+        summary,
+      });
+      if (provider === "json-gw" && summary && invalid)
+        return new Response("data: not-json\n\n", {
+          headers: { "content-type": "text/event-stream" },
+        });
+      if (provider === "json-gw" && summary && rejectFirst) {
+        rejectFirst = false;
+        return Response.json({
+          status: "failed",
+          error: { message: "fixture failure" },
+        });
+      }
+      if (provider === "auto-gw" && summary && body.stream && autoBadSse) {
+        return new Response("data: not-json\n\n", {
+          headers: { "content-type": "text/event-stream" },
+        });
+      }
+      const text = summary ? `SUMMARY ${++summaries}` : `reply ${++turns}`;
+      const item = {
+        type: "message",
+        role: "assistant",
+        id: `msg_${seen.length}`,
+        status: "completed",
+        content: [{ type: "output_text", text }],
+      };
+      const full = {
+        status: "completed",
+        id: `resp_${seen.length}`,
+        output: [item],
+        usage: { input_tokens: 41, output_tokens: 9, total_tokens: 50 },
+      };
+      if (!body.stream) return Response.json(full);
+      const sse = [
+        { type: "response.output_item.done", output_index: 0, item },
+        { type: "response.completed", response: full },
+      ]
+        .map((x) => `data: ${JSON.stringify(x)}\n\n`)
+        .join("");
+      return new Response(sse + "data: [DONE]\n\n", {
+        headers: { "content-type": "text/event-stream" },
+      });
+    },
+  });
+
+  const w1 = world();
+  const host1 = new DurableHost({
+    ...testDeps(
+      w1.dataDir,
+      (cid) => w1.records[cid] ?? null,
+      () => Object.keys(w1.records),
+      "json-gw/fixture",
+    ),
+    customProviders: () => ({
+      "json-gw": {
+        base_url: `http://127.0.0.1:${server.port}/json/v1`,
+        env_key: "FIXTURE_KEY",
+        wire_api: "responses" as const,
+        compaction_stream: false,
+        models: [{ id: "fixture", context_window: 60000, effort: null }],
+      },
+    }),
+    customProviderEnvValue: () => "offline-fixture",
+  });
+  const w2 = world();
+  const host2 = new DurableHost({
+    ...testDeps(
+      w2.dataDir,
+      (cid) => w2.records[cid] ?? null,
+      () => Object.keys(w2.records),
+      "auto-gw/fixture",
+    ),
+    customProviders: () => ({
+      "auto-gw": {
+        base_url: `http://127.0.0.1:${server.port}/auto/v1`,
+        env_key: "FIXTURE_KEY",
+        wire_api: "responses" as const,
+        models: [{ id: "fixture", context_window: 60000, effort: null }],
+      },
+    }),
+    customProviderEnvValue: () => "offline-fixture",
+  });
+  try {
+    await host1.send("c1", "before compaction", "seed");
+    await answered(host1, "reply 1");
+    await host1.send("c1", `task ${tokens(60000)}`, "block");
+    await answered(host1, "reply 2");
+    expect((await ofKind(host1, "pi.compaction")).length).toBe(1);
+    expect(summaries).toBe(1);
+    expect(
+      seen.filter((x) => x.provider === "json-gw").map((x) => x.stream),
+    ).toEqual([true, false, false, true]);
+    for (let i = 0; i < 4; i++) {
+      await host1.send("c1", `more ${tokens(8500)}`, `manual-${i}`);
+      await answered(host1, `reply ${i + 3}`);
+    }
+    invalid = true;
+    await host1.compact("c1");
+    await until(
+      async () =>
+        seen.filter((x) => x.provider === "json-gw").length === 10 &&
+        (await compactionsRunning(host1)) === 0,
+    );
+    expect(await ofKind(host1, "pi.compaction")).toHaveLength(1);
+    invalid = false;
+    await host1.compact("c1");
+    await until(
+      async () => (await ofKind(host1, "pi.compaction")).length === 2,
+    );
+    expect(summaries).toBe(2);
+    expect(
+      seen
+        .filter((x) => x.provider === "json-gw")
+        .every(
+          (x) =>
+            x.auth &&
+            x.path === "/json/v1/responses" &&
+            x.stream === !x.summary,
+        ),
+    ).toBe(true);
+    expect(textOf((await ofKind(host1, "pi.compaction")).at(-1))).toContain(
+      "SUMMARY 2",
+    );
+    const { harness, conversation } = await opened(host1);
+    const usage = await harness.snapshot(
+      RecurseUsageDoc,
+      conversation.id,
+      context,
+    );
+    expect(usage?.models["json-gw/fixture"]).toMatchObject({
+      input: 41,
+      output: 9,
+      totalTokens: 50,
+    });
+
+    await host2.send("c1", "seed auto", "seed-auto");
+    await answered(host2, "reply 7");
+    await host2.send("c1", `auto task ${tokens(60000)}`, "block-auto");
+    await answered(host2, "reply 8");
+    expect((await ofKind(host2, "pi.compaction")).length).toBe(1);
+    expect(textOf((await ofKind(host2, "pi.compaction")).at(-1))).toContain(
+      "SUMMARY 3",
+    );
+    const autoCalls = seen.filter((x) => x.provider === "auto-gw");
+    expect(autoCalls.map((x) => x.stream)).toEqual([true, true, false, true]);
+    autoBadSse = false;
+  } finally {
+    await host1.close();
+    await host2.close();
+    server.stop(true);
+  }
+});
+
 test("an overflow compacts and the request is retried", async () => {
   const { host } = hostOn(world(), [
     fauxAssistantMessage("hi"),

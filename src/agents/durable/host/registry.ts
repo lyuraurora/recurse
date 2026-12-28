@@ -344,6 +344,7 @@ export async function installTools(
     },
     report: (event, error) => report(event)(error),
     transcript: (id) => transcript(host, owner(target, id)),
+    summaryTransport: rt.createSummaryTransport(target.models),
     providerCompaction: (messages, agent, api, ctx) =>
       rt.requestCodexCompaction(
         target.models,

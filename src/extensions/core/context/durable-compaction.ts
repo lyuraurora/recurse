@@ -483,6 +483,15 @@ export interface DurableCompactionHost {
   transcript?(id: Conversation["id"]): string | undefined;
   report(event: string, error: unknown): void;
   idleCompactionCacheMiss?(id: Conversation["id"]): void;
+  /** Optional transport policy for non-streaming summary requests / SSE fallback. */
+  summaryTransport?: {
+    mode(provider: string): "auto" | boolean;
+    nonStreamingOptions<T extends Record<string, unknown>>(
+      model: { api: string },
+      options: T,
+    ): T;
+    isStreamParseError(error: unknown): boolean;
+  };
   /** The provider's own compaction, replacing readable summary generation. */
   providerCompaction?(
     messages: readonly Message[],
@@ -511,6 +520,7 @@ async function summarizeCompaction(
   agent: Pick<Agent, "model"> & Partial<Pick<Agent, "thinkingLevel">>,
   context: Context,
   onUsage?: (usage: Usage) => void,
+  summaryTransport?: DurableCompactionHost["summaryTransport"],
 ): Promise<{ text: string; usage: Usage; model: Model<never> }> {
   const ref = agent.model;
   const model = ref && models.getModel(ref.provider, ref.modelId);
@@ -542,38 +552,69 @@ async function summarizeCompaction(
   ).customInstructions;
   // Invariant: Models owns credentials; empty summarizer auth fields are
   // dropped.
-  const stream = ((
-    m: Model<never>,
-    ctx: never,
-    options: Record<string, unknown> = {},
-  ) => {
-    const response = models.streamSimple(
-      m,
-      ctx,
-      Object.fromEntries(
+  const runSummary = async (nonStreaming: boolean) => {
+    const stream = ((
+      m: Model<never>,
+      ctx: never,
+      options: Record<string, unknown> = {},
+    ) => {
+      const clean = Object.fromEntries(
         Object.entries(options).filter(([, value]) => value !== undefined),
-      ),
+      );
+      const response = models.streamSimple(
+        m,
+        ctx,
+        nonStreaming && summaryTransport
+          ? summaryTransport.nonStreamingOptions(m, clean)
+          : clean,
+      );
+      void response.result().then(
+        (message) => onUsage?.(message.usage),
+        () => undefined,
+      );
+      return response;
+    }) as never;
+    const result = await summarizeWithLengthFallback(
+      messages,
+      model as never,
+      RESERVE_TOKENS,
+      undefined,
+      undefined,
+      context.abortSignal,
+      customInstructions,
+      previous,
+      agent.thinkingLevel as never,
+      stream,
+      undefined,
+      fallback,
     );
-    void response.result().then(
-      (message) => onUsage?.(message.usage),
-      () => undefined,
-    );
-    return response;
-  }) as never;
-  const result = await summarizeWithLengthFallback(
-    messages,
-    model as never,
-    RESERVE_TOKENS,
-    undefined,
-    undefined,
-    context.abortSignal,
-    customInstructions,
-    previous,
-    agent.thinkingLevel as never,
-    stream,
-    undefined,
-    fallback,
-  );
+    if (nonStreaming) {
+      context.abortSignal?.throwIfAborted();
+      if (!result.text.trim())
+        throw new Error("Provider returned an empty summary");
+    }
+    return result;
+  };
+  const mode = summaryTransport?.mode(model.provider) ?? true;
+  const responsesCapable =
+    !!summaryTransport && model.api === "openai-responses";
+  let result;
+  if (responsesCapable && mode === false) {
+    result = await runSummary(true);
+  } else if (responsesCapable && mode === "auto") {
+    try {
+      result = await runSummary(false);
+    } catch (error) {
+      if (
+        context.abortSignal?.aborted ||
+        !summaryTransport.isStreamParseError(error)
+      )
+        throw error;
+      result = await runSummary(true);
+    }
+  } else {
+    result = await runSummary(false);
+  }
   return {
     text: ensureHistoricalContext(result.text, priorContext, messages),
     usage: result.usage,
@@ -796,6 +837,7 @@ export function createDurableCompaction(
                   agent,
                   context,
                   onUsage,
+                  host.summaryTransport,
                 );
             if (checkpoint) onUsage(checkpoint.usage);
             await conversation.commit(async (tx) => {
