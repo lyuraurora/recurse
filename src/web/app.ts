@@ -105,7 +105,11 @@ import { AGENT_TOKEN_PREFIX, verifyAgentToken } from "../auth/agent_token";
 import { registerBackendProxy } from "./backend_proxy";
 import { registerRelayRoutes } from "./relay";
 import { RelayQueue } from "./relay_queue";
-import { listPiModels, PiModelUpdater } from "../models";
+import {
+  discoverCustomProviderModels,
+  listPiModels,
+  PiModelUpdater,
+} from "../models";
 import { displayCommand } from "../pi_bg_shell";
 import {
   FrontendCache,
@@ -583,10 +587,23 @@ export async function buildApp(options: AppOptions): Promise<App> {
   });
   const warnModelList = (event: string, fields: Record<string, string>) =>
     logEvent(web, WARNING, event, { fields });
+  const refreshCustomProviders = async (): Promise<string[]> => {
+    const result = await discoverCustomProviderModels({
+      providers: () => config.models.customModelProviders(),
+      cached: () => config.models.cachedCustomProviderModels(),
+      save: (providers) => config.models.setCustomProviderModels(providers),
+      resolveToken: async (name, spec) =>
+        (await durable.providerToken(name)) ?? config.env[spec.env_key],
+      signal: instance.shutdownController.signal,
+      warn: warnModelList,
+    });
+    return result.errors;
+  };
   const modelUpdates = new PiModelUpdater({
     nativeRequest: (request, opts) =>
       instance.oauth.nativeRequest(request, opts),
     catalog: config.models,
+    refreshCustomProviders,
     warn: warnModelList,
     spawn: (name, work) =>
       instance.tasks.spawn(name, work, instance.shutdownController.signal),
@@ -608,6 +625,15 @@ export async function buildApp(options: AppOptions): Promise<App> {
     recurseUpdates,
     mcpChecks: instance.mcpChecks,
     promptCacheWarmingChanged: () => instance.durable.reconcileCacheWarmers(),
+    onCustomProviderAuthChanged: () => {
+      void instance.tasks.spawn(
+        "custom-provider-models",
+        async () => {
+          await refreshCustomProviders();
+        },
+        instance.shutdownController.signal,
+      );
+    },
     anthropic: instance.anthropic,
     codex: instance.codex,
     muse,
@@ -1135,6 +1161,11 @@ export async function buildApp(options: AppOptions): Promise<App> {
           warn: warnModelList,
         }),
       );
+    });
+    track("custom-provider-models", async () => {
+      await step("discover_custom_provider_models", async () => {
+        await refreshCustomProviders();
+      });
     });
     track("message-search-backfill", (signal) =>
       backfillMessageSearch({

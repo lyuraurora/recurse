@@ -13,6 +13,12 @@ import {
   type ProviderSpec,
 } from "./custom_providers";
 import {
+  CUSTOM_PROVIDER_MODELS_VERSION,
+  mergeCustomProviderModels,
+  readCustomProviderModels,
+  type CachedCustomProviderEntry,
+} from "./custom_provider_discovery";
+import {
   checkPiModels,
   PI_BUILTIN_PROVIDERS,
   PI_MODEL_LIST_VERSION,
@@ -38,6 +44,7 @@ interface ModelOption {
 
 type CatalogInputs = StoredPiModelList & {
   providers: Record<string, ProviderSpec>;
+  discovered: Record<string, CachedCustomProviderEntry>;
   default_raw: string;
   efforts: Record<string, Thinking>;
   /** Every catalog policy, built lazily once per cache key. */
@@ -72,6 +79,7 @@ function patternEffort(model: string): Thinking | null {
 
 type CatalogPaths = {
   MODEL_PROVIDERS_FILE: string;
+  CUSTOM_PROVIDER_MODELS_FILE?: string;
   DEFAULT_EFFORTS_FILE: string;
   PI_MODEL_LIST_FILE: string;
 };
@@ -159,21 +167,40 @@ export class ModelCatalog {
     const providers = this.settingsFiles.versioned(
       this.paths.MODEL_PROVIDERS_FILE,
     );
+    const discovered = this.paths.CUSTOM_PROVIDER_MODELS_FILE
+      ? this.settingsFiles.versioned(this.paths.CUSTOM_PROVIDER_MODELS_FILE)
+      : { revision: 0, value: undefined };
     const efforts = this.settingsFiles.versioned(
       this.paths.DEFAULT_EFFORTS_FILE,
     );
     const pi = this.settingsFiles.versioned(this.paths.PI_MODEL_LIST_FILE);
-    const revision = providers.revision + efforts.revision + pi.revision;
+    const revision =
+      providers.revision + discovered.revision + efforts.revision + pi.revision;
     if (this.catalogCache?.revision === revision)
       return this.catalogCache.value;
     const [parsedProviders, defaultRaw] = readProvidersDocument(
       providers.value,
     );
+    const { providers: cachedDiscovered } = readCustomProviderModels(
+      discovered.value,
+    );
+    const effectiveProviders: Record<string, ProviderSpec> = {};
+    for (const [name, spec] of Object.entries(parsedProviders)) {
+      effectiveProviders[name] = {
+        ...spec,
+        models: mergeCustomProviderModels(
+          spec.models,
+          cachedDiscovered[name]?.models,
+          spec.discover_models !== false,
+        ),
+      };
+    }
     const listed = readPiModelList(pi.value, this.warn);
-    if (listed.pi && Object.hasOwn(parsedProviders, "google"))
+    if (listed.pi && Object.hasOwn(effectiveProviders, "google"))
       delete listed.pi.google;
     const value = {
-      providers: parsedProviders,
+      providers: effectiveProviders,
+      discovered: cachedDiscovered,
       default_raw: defaultRaw,
       efforts: this.readDefaultEfforts(efforts.value),
       ...listed,
@@ -246,6 +273,41 @@ export class ModelCatalog {
 
   customModelProviders(): Record<string, ProviderSpec> {
     return this.catalogInputs().providers;
+  }
+
+  cachedCustomProviderModels(): Record<string, CachedCustomProviderEntry> {
+    return this.catalogInputs().discovered;
+  }
+
+  async setCustomProviderModels(
+    providers: Record<string, CachedCustomProviderEntry>,
+  ): Promise<void> {
+    if (!this.paths.CUSTOM_PROVIDER_MODELS_FILE) return;
+    const serialized = Object.fromEntries(
+      Object.entries(providers).map(([name, entry]) => [
+        name,
+        {
+          ...(entry.updated_at === null
+            ? {}
+            : { updated_at: entry.updated_at }),
+          models: entry.models.map((model) => ({
+            id: model.id,
+            ...(model.label === undefined ? {} : { label: model.label }),
+            ...(model.context_window === undefined
+              ? {}
+              : { context_window: model.context_window }),
+          })),
+        },
+      ]),
+    );
+    await this.settingsFiles.writeJson(
+      this.paths.CUSTOM_PROVIDER_MODELS_FILE,
+      {
+        version: CUSTOM_PROVIDER_MODELS_VERSION,
+        providers: serialized,
+      },
+      false,
+    );
   }
 
   upsertCustomProvider(name: string, spec: Dict): Promise<boolean> {

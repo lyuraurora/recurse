@@ -35,6 +35,7 @@ export interface StatePaths {
   DELETED_AGENT_HISTORY_FILE: string;
   DEFAULT_EFFORTS_FILE: string;
   MODEL_PROVIDERS_FILE: string;
+  CUSTOM_PROVIDER_MODELS_FILE: string;
   EFFORT_LEVELS_FILE: string;
   THEMES_FILE: string;
   AVAILABLE_MODELS_FILE: string;
@@ -245,6 +246,7 @@ export function statePaths(
     DELETED_AGENT_HISTORY_FILE: path("config/deleted-agent-history.json"),
     DEFAULT_EFFORTS_FILE: path("config/default-efforts.json"),
     MODEL_PROVIDERS_FILE: path("config/model-providers.json"),
+    CUSTOM_PROVIDER_MODELS_FILE: path("config/custom-provider-models.json"),
     EFFORT_LEVELS_FILE: path("config/effort-levels.json"),
     THEMES_FILE: path("config/themes.json"),
     AVAILABLE_MODELS_FILE: path("config/available-models.json"),

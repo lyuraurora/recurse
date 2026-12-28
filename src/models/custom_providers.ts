@@ -10,7 +10,9 @@ import { pyCompactJson } from "../utils/python-json";
 import { validModelScopeKey } from "./model_id";
 import { parseThinking, type Thinking } from "./thinking";
 
-interface ProviderModel {
+export type CompactionStreamMode = "auto" | boolean;
+
+export interface ProviderModel {
   id: string;
   label?: string;
   context_window?: number;
@@ -21,6 +23,8 @@ export interface ProviderSpec {
   env_key: string;
   wire_api: "responses" | "completions";
   models: ProviderModel[];
+  discover_models?: boolean;
+  compaction_stream?: CompactionStreamMode;
 }
 
 function validEnvironmentKey(value: string): boolean {
@@ -40,17 +44,36 @@ function providerHeader(
   value: unknown,
 ): (Omit<ProviderSpec, "models"> & { models: unknown[] }) | null {
   if (!isObject(value)) return null;
-  const { base_url, env_key, wire_api, models } = value;
+  const {
+    base_url,
+    env_key,
+    wire_api,
+    models: rawModels,
+    discover_models,
+    compaction_stream,
+  } = value;
+  const models = rawModels === undefined ? [] : rawModels;
   if (
     typeof base_url !== "string" ||
     !/^https?:\/\//u.test(base_url) ||
     typeof env_key !== "string" ||
     !validEnvironmentKey(env_key) ||
     (wire_api !== "responses" && wire_api !== "completions") ||
-    !Array.isArray(models)
+    !Array.isArray(models) ||
+    (discover_models !== undefined && typeof discover_models !== "boolean") ||
+    (compaction_stream !== undefined &&
+      compaction_stream !== "auto" &&
+      typeof compaction_stream !== "boolean")
   )
     return null;
-  return { base_url, env_key, wire_api, models };
+  return {
+    base_url,
+    env_key,
+    wire_api,
+    models,
+    ...(discover_models === undefined ? {} : { discover_models }),
+    ...(compaction_stream === undefined ? {} : { compaction_stream }),
+  };
 }
 
 function parseProviderModel(
@@ -98,7 +121,11 @@ export function readProvidersDocument(
     const models = rawModels
       .map((model) => parseProviderModel(name, model))
       .filter((model) => model !== null);
-    if (models.length) providers[name] = { ...header, models };
+    if (
+      models.length ||
+      (rawModels.length === 0 && header.discover_models !== false)
+    )
+      providers[name] = { ...header, models };
   }
   return [providers, defaultRaw];
 }
@@ -114,7 +141,7 @@ export async function upsertCustomProvider(
   if (!isObject(spec))
     throw valueError("custom provider spec must be an object");
   const parsed = providerHeader(spec);
-  if (!parsed?.models.length)
+  if (!parsed || (!parsed.models.length && parsed.discover_models === false))
     throw valueError(`invalid custom provider spec for '${name}'`);
   const { models: rawModels, ...header } = parsed;
   const models = Array.from(rawModels, (rawModel) => {

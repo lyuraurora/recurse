@@ -208,6 +208,8 @@ export class PiModelUpdater {
   constructor(
     private readonly deps: PiModelListDeps & {
       catalog: Pick<ModelCatalog, "setPiModelList" | "piModelListState">;
+      /** Optional custom provider `/models` discovery hook run alongside Pi's update. */
+      refreshCustomProviders?(): Promise<string[]>;
       /** Run detached work that stops at shutdown (instance.tasks.spawn). */
       spawn(name: string, work: () => Promise<void>): Promise<void>;
       now?: () => number;
@@ -247,13 +249,21 @@ export class PiModelUpdater {
 
   private async update(): Promise<void> {
     const started = (this.deps.now ?? (() => Date.now() / 1000))();
-    const { models, errors } = await requestList(this.deps, true);
+    const [{ models, errors }, customErrors] = await Promise.all([
+      requestList(this.deps, true),
+      this.deps.refreshCustomProviders
+        ? this.deps
+            .refreshCustomProviders()
+            .catch(() => ["custom providers: update failed"])
+        : Promise.resolve([] as string[]),
+    ]);
+    const allErrors = [...errors, ...customErrors];
     // Invariant: Pi's store keeps a failed provider's previous catalog, so the
     // list is still current; only a clean update moves the "updated" time.
     await this.deps.catalog.setPiModelList(
       models,
       errors.length ? undefined : started,
     );
-    if (errors.length) throw new Error(errors.join("; ").slice(0, 300));
+    if (allErrors.length) throw new Error(allErrors.join("; ").slice(0, 300));
   }
 }

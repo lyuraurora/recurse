@@ -143,6 +143,7 @@ function logicalProviderAuthed(
 interface SettingsRoutesDeps {
   readonly config: Config;
   promptCacheWarmingChanged?(): void;
+  onCustomProviderAuthChanged?(): void;
   readonly modelUpdates: Pick<PiModelUpdater, "start" | "status">;
   readonly recurseUpdates: Pick<RecurseUpdates, "apply" | "status">;
   readonly mcpChecks?: Pick<McpChecks, "start" | "statuses" | "resolve">;
@@ -973,7 +974,9 @@ export function registerSettingsRoutes(
         type: "api_key",
         key: trimmed,
       });
-      return await providerAuthUpdated({ [name]: { configured: true } });
+      const reply = await providerAuthUpdated({ [name]: { configured: true } });
+      deps.onCustomProviderAuthChanged?.();
+      return reply;
     },
     long,
   );

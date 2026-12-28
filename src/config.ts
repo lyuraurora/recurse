@@ -89,6 +89,7 @@ export class Config {
     await Promise.all(
       [
         this.paths.MODEL_PROVIDERS_FILE,
+        this.paths.CUSTOM_PROVIDER_MODELS_FILE,
         this.paths.DEFAULT_EFFORTS_FILE,
         this.paths.PI_MODEL_LIST_FILE,
         this.paths.EFFORT_LEVELS_FILE,
